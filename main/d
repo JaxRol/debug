@@ -3529,6 +3529,7 @@ function Library:MakeDragScrollable(ScrollingFrame: ScrollingFrame)
     local DragInput = nil
     local StartY = 0
     local StartCanvasY = 0
+    local ScrollGeneration = 0
     local InteractiveCandidates = {}
     local function TrackInteractiveCandidate(Gui)
         if Gui:IsA("GuiButton") or Gui:IsA("TextBox")
@@ -3623,6 +3624,7 @@ function Library:MakeDragScrollable(ScrollingFrame: ScrollingFrame)
                 DragInput = Input
                 StartY = Input.Position.Y
                 StartCanvasY = Frame.CanvasPosition.Y
+                ScrollGeneration = Library.Managers.Input.ScrollGeneration or 0
                 return
             end
         end
@@ -3638,7 +3640,8 @@ function Library:MakeDragScrollable(ScrollingFrame: ScrollingFrame)
         end
 
         if
-            not ActiveScrollingFrame.Parent
+            ScrollGeneration ~= (Library.Managers.Input.ScrollGeneration or 0)
+            or not ActiveScrollingFrame.Parent
             or not ActiveScrollingFrame.ScrollingEnabled
             or not IsEffectivelyVisible(ActiveScrollingFrame)
         then
@@ -14934,6 +14937,12 @@ function Library:CreateWindow(WindowInfo)
                 end
 
                 task.defer(function()
+                    if Library.Unloaded or Library.ActiveTab ~= Feature.Tab then
+                        return
+                    end
+                    if Feature.SubPage and Feature.Tab.ActiveSubPage ~= Feature.SubPage then
+                        return
+                    end
                     local Holder = Feature.Holder
                     if typeof(Holder) ~= "Instance" or not Holder.Parent then
                         return
@@ -15871,18 +15880,6 @@ function Library:CreateWindow(WindowInfo)
                 PaddingTop = UDim.new(0, 2),
                 Parent = TabLeft,
             })
-            do
-                New("Frame", {
-                    BackgroundTransparency = 1,
-                    LayoutOrder = -1,
-                    Parent = TabLeft,
-                })
-                New("Frame", {
-                    BackgroundTransparency = 1,
-                    LayoutOrder = 1,
-                    Parent = TabLeft,
-                })
-            end
             TabRight = New("ScrollingFrame", {
                 AnchorPoint = Vector2.new(1, 0),
                 AutomaticCanvasSize = Enum.AutomaticSize.Y,
@@ -15908,18 +15905,6 @@ function Library:CreateWindow(WindowInfo)
                 PaddingTop = UDim.new(0, 2),
                 Parent = TabRight,
             })
-            do
-                New("Frame", {
-                    BackgroundTransparency = 1,
-                    LayoutOrder = -1,
-                    Parent = TabRight,
-                })
-                New("Frame", {
-                    BackgroundTransparency = 1,
-                    LayoutOrder = 1,
-                    Parent = TabRight,
-                })
-            end
         end
         local WarningBoxHolder = New("Frame", {
             AutomaticSize = Enum.AutomaticSize.Y,
@@ -16029,6 +16014,27 @@ function Library:CreateWindow(WindowInfo)
                 Text = "",
             },
         }
+        local function ClampColumnScroll(Column)
+            if Library.Unloaded or not Column.Parent then
+                return
+            end
+            local MaximumY = math.max(0, Column.AbsoluteCanvasSize.Y - Column.AbsoluteWindowSize.Y)
+            local Position = Column.CanvasPosition
+            local Y = math.clamp(Position.Y, 0, MaximumY)
+            if Position.X ~= 0 or Position.Y ~= Y then
+                Column.CanvasPosition = Vector2.new(0, Y)
+            end
+        end
+
+        for _, Column in Tab.Sides do
+            Library:GiveSignal(Column:GetPropertyChangedSignal("AbsoluteCanvasSize"):Connect(function()
+                ClampColumnScroll(Column)
+            end))
+            Library:GiveSignal(Column:GetPropertyChangedSignal("AbsoluteWindowSize"):Connect(function()
+                ClampColumnScroll(Column)
+            end))
+        end
+
         local function GetUniqueSubPageName(PageName)
             local BaseName = tostring(PageName or "Page")
             local UniqueName = BaseName
@@ -16068,8 +16074,6 @@ function Library:CreateWindow(WindowInfo)
             SubPage.ShowName = Info.ShowName ~= false
             SubPage.ShowIcon = Info.ShowIcon ~= false
             SubPage.Visible = Info.Visible ~= false
-            SubPage.LeftCanvasPosition = SubPage.LeftCanvasPosition or Vector2.zero
-            SubPage.RightCanvasPosition = SubPage.RightCanvasPosition or Vector2.zero
 
             if not SubPage.ShowName and not SubPage.ShowIcon then
                 SubPage.ShowName = true
@@ -16244,11 +16248,7 @@ function Library:CreateWindow(WindowInfo)
                     return
                 end
 
-                if Tab.ActiveSubPage and Tab.ActiveSubPage ~= SubPage then
-                    Tab.ActiveSubPage.LeftCanvasPosition = TabLeft.CanvasPosition
-                    Tab.ActiveSubPage.RightCanvasPosition = TabRight.CanvasPosition
-                end
-
+                local PageChanged = Tab.ActiveSubPage ~= SubPage
                 Tab.ActiveSubPage = SubPage
                 task.defer(function()
                     if Library.Unloaded or Tab.ActiveSubPage ~= SubPage or not Button.Parent or not SubPageBar.Visible or not TabContainer.Visible or not Button.Visible then
@@ -16277,8 +16277,12 @@ function Library:CreateWindow(WindowInfo)
                 end
 
                 Tab:ApplySubPageVisibility(Library.Searching)
-                TabLeft.CanvasPosition = SubPage.LeftCanvasPosition
-                TabRight.CanvasPosition = SubPage.RightCanvasPosition
+                Tab:RefreshSides()
+                if PageChanged then
+                    Library.Managers.Input.ScrollGeneration = (Library.Managers.Input.ScrollGeneration or 0) + 1
+                    TabLeft.CanvasPosition = Vector2.zero
+                    TabRight.CanvasPosition = Vector2.zero
+                end
 
                 if Library.ActiveTab == Tab then
                     Tab:UpdateDisplayedInfo()
@@ -16455,8 +16459,6 @@ function Library:CreateWindow(WindowInfo)
             IconName = TabIconName,
             Visible = true,
             IsDefault = true,
-            LeftCanvasPosition = Vector2.zero,
-            RightCanvasPosition = Vector2.zero,
         }
         Tab.DefaultSubPage = DefaultSubPage
         Tab.ActiveSubPage = DefaultSubPage
@@ -16500,21 +16502,20 @@ function Library:CreateWindow(WindowInfo)
             end
         end
 
-        function Tab:ApplySubPageVisibility(PreserveSearchVisibility)
+        local function ApplyBoxVisibility(Box, PreserveSearchVisibility)
             local ActiveSubPage = Tab.ActiveSubPage
+            local Owner = Box.SubPage or Tab.DefaultSubPage
+            local Filtered = PreserveSearchVisibility == true and Library.Searching
+            local Visible = ActiveSubPage ~= nil and Owner == ActiveSubPage and Owner.Visible ~= false
+            Box.BoxHolder.Visible = Visible and (not Filtered or Box._SearchVisible ~= false)
+        end
 
+        function Tab:ApplySubPageVisibility(PreserveSearchVisibility)
             for _, Groupbox in Tab.Groupboxes do
-                local IsActiveSubPage = ActiveSubPage and (not Groupbox.SubPage or Groupbox.SubPage == ActiveSubPage)
-
-                Groupbox.BoxHolder.Visible = not not IsActiveSubPage
-                    and (not PreserveSearchVisibility or Groupbox._SearchVisible ~= false)
+                ApplyBoxVisibility(Groupbox, PreserveSearchVisibility)
             end
-
             for _, Tabbox in Tab.Tabboxes do
-                local IsActiveSubPage = ActiveSubPage and (not Tabbox.SubPage or Tabbox.SubPage == ActiveSubPage)
-
-                Tabbox.BoxHolder.Visible = not not IsActiveSubPage
-                    and (not PreserveSearchVisibility or Tabbox._SearchVisible ~= false)
+                ApplyBoxVisibility(Tabbox, PreserveSearchVisibility)
             end
         end
 
@@ -16540,8 +16541,6 @@ function Library:CreateWindow(WindowInfo)
                 SubPage = {
                     IsDefault = false,
                     Visible = true,
-                    LeftCanvasPosition = Vector2.zero,
-                    RightCanvasPosition = Vector2.zero,
                 }
                 table.insert(Tab.SubPages, SubPage)
             end
@@ -16932,7 +16931,7 @@ function Library:CreateWindow(WindowInfo)
             end
 
             Tab.Groupboxes[GroupboxKey] = Groupbox
-            Groupbox.BoxHolder.Visible = Groupbox.SubPage == Tab.ActiveSubPage
+            ApplyBoxVisibility(Groupbox, Library.Searching)
             return Groupbox
         end
         function Tab:AddLeftGroupbox(Name, IconName)
@@ -17232,7 +17231,7 @@ function Library:CreateWindow(WindowInfo)
                 table.insert(Tab.Tabboxes, Tabbox)
             end
 
-            Tabbox.BoxHolder.Visible = Tabbox.SubPage == Tab.ActiveSubPage
+            ApplyBoxVisibility(Tabbox, Library.Searching)
             return Tabbox
         end
         function Tab:AddLeftTabbox(Name)
@@ -17253,8 +17252,11 @@ function Library:CreateWindow(WindowInfo)
             end
             SetIconBlockState(ButtonInfo, true, false, true)
             Tab:UpdateDisplayedInfo()
+            Tab:ApplySubPageVisibility(Library.Searching)
             TabContainer.Visible = true
             Tab:RefreshSides()
+            ClampColumnScroll(TabLeft)
+            ClampColumnScroll(TabRight)
             Library.ActiveTab = Tab
             if Tab._ResizePending then
                 Tab._ResizePending = false
