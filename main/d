@@ -1,6 +1,5 @@
-local Environment = getgenv or function()
-    return shared
-end
+local Environment = type(getgenv) == "function" and getgenv() or shared
+
 local PreviousFavorites
 local PreviousDiscordSuppressed
 
