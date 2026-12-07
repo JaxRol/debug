@@ -1,87 +1,21 @@
 local Environment = getgenv or function()
     return shared
 end
-
 local PreviousFavorites
 local PreviousDiscordSuppressed
 
-local function IsZeroPointLibrary(Candidate)
-    return type(Candidate) == "table" and type(Candidate.Unload) == "function" and (Candidate.FavoritesFile == "ZeroPoint/Favorites.json" or Candidate.IsZeroPointLibrary == true)
-end
+local PreviousLibrary = Environment.Library
 
-do
-    local PreviousLibrary = Environment.Library
-    local PreviousLibraries = {}
-    local LegacyPreviewKeys = {
-        "ZeroPointComponentDesignPreview",
-        "ZeroPointButtonDesignPreview",
-        "ZeroPointDropdownDesignPreview",
-        "ZeroPointSliderDesignPreview",
-        "ZeroPointToggleDesignPreview",
-    }
-
-    if IsZeroPointLibrary(PreviousLibrary) then
-        table.insert(PreviousLibraries, PreviousLibrary)
+if type(PreviousLibrary) == "table" and PreviousLibrary.IsZeroPointLibrary then
+    if type(PreviousLibrary.Favorites) == "table" then
+        PreviousFavorites = table.clone(PreviousLibrary.Favorites)
     end
 
-    for _, Key in ipairs(LegacyPreviewKeys) do
-        local Candidate = Environment[Key]
+    PreviousDiscordSuppressed = PreviousLibrary.DiscordPopupSuppressed
 
-        if IsZeroPointLibrary(Candidate) and not table.find(PreviousLibraries, Candidate) then
-            table.insert(PreviousLibraries, Candidate)
-        end
+    if PreviousLibrary:Unload() == false then
+        error("Failed to unload previous library", 0)
     end
-
-    PreviousFavorites = Environment.ZeroPointFeatureFavorites
-    PreviousDiscordSuppressed = Environment.ZeroPointDiscordPopupSuppressedV2
-
-    for _, Previous in ipairs(PreviousLibraries) do
-        if type(Previous.Favorites) == "table" then
-            PreviousFavorites = table.clone(Previous.Favorites)
-        end
-
-        if type(Previous.DiscordPopupSuppressed) == "boolean" then
-            PreviousDiscordSuppressed = Previous.DiscordPopupSuppressed
-        end
-
-        if Previous.Unloading then
-            error("Previous Zero Point library is unloading", 0)
-        end
-
-        local Success, Result = pcall(Previous.Unload, Previous)
-
-        if not Success or Result == false then
-            error("Previous Zero Point library could not be unloaded", 0)
-        end
-    end
-
-    for _, Key in ipairs(LegacyPreviewKeys) do
-        if IsZeroPointLibrary(Environment[Key]) then
-            Environment[Key] = nil
-        end
-    end
-
-    for _, Entry in ipairs({
-        { Key = "ZeroPointActiveScreenGui", Name = "Obsidian" },
-        { Key = "ZeroPointActiveScreenEffectsGui", Name = "ZeroPointScreenEffects" },
-    }) do
-        local Object = Environment[Entry.Key]
-
-        if typeof(Object) == "Instance" and Object:IsA("ScreenGui") and Object.Name == Entry.Name then
-            local Success = pcall(function()
-                Object:Destroy()
-            end)
-
-            if not Success then
-                error("Previous Zero Point GUI could not be destroyed", 0)
-            end
-        end
-
-        Environment[Entry.Key] = nil
-    end
-
-    Environment.ZeroPointFeatureFavorites = nil
-    Environment.ZeroPointDiscordPopupSuppressedV2 = nil
 end
 
 local cloneref = (cloneref or clonereference or function(instance: any)
